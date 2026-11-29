@@ -294,3 +294,35 @@ test('no trains: a thin message just above the panel, at any panel height', asyn
   assert.deepEqual(app.errors, []);
   await app.close();
 });
+
+test('turning the phone sideways and back leaves the map as it was (no zoom, same place)', async () => {
+  const app = await openApp(browser, server.url);
+  const { page } = app;
+  const portrait = page.viewportSize();
+  await page.evaluate(() => window.scrollBy(0, 300)); await app.wait(300);
+  const snap = () => page.evaluate(() => {
+    const svg = document.querySelector('[data-screen-label="Mesila Map"] svg'), r = svg.getBoundingClientRect();
+    const t = [...document.querySelectorAll('text[data-label-id]')].find(x => x.getBoundingClientRect().top > 100);
+    const tr = t.getBoundingClientRect();
+    return { w: Math.round(r.width), h: Math.round(r.height), y: Math.round(scrollY), label: t.textContent, lx: Math.round(tr.left), ly: Math.round(tr.top), fs: getComputedStyle(t).fontSize };
+  });
+  const before = await snap();
+  await page.setViewportSize({ width: portrait.height, height: portrait.width }); await app.wait(600);   // sideways
+  assert.ok(await page.locator('.rotate-notice').isVisible(), 'the notice while sideways');
+  await page.setViewportSize(portrait); await app.wait(600);                                             // upright again
+  const after = await snap();
+  // the same map (size, zoom, labels); the page scroll may round by a pixel
+  assert.deepEqual({ ...after, y: 0, ly: 0 }, { ...before, y: 0, ly: 0 }, 'the map as it was (same size and zoom)');
+  assert.ok(Math.abs(after.y - before.y) <= 2 && Math.abs(after.ly - before.ly) <= 2, `the same place (${before.y} -> ${after.y})`);
+  assert.deepEqual(app.errors, []);
+  await app.close();
+  // opened sideways, then turned upright: the same map as opened upright
+  const fresh = await openApp(browser, server.url);
+  const want = await fresh.page.evaluate(() => { const r = document.querySelector('[data-screen-label="Mesila Map"] svg').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+  await fresh.close();
+  const side = await openApp(browser, server.url, { landscape: true });
+  await side.page.setViewportSize(portrait); await side.wait(800);
+  const got = await side.page.evaluate(() => { const r = document.querySelector('[data-screen-label="Mesila Map"] svg').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+  assert.deepEqual(got, want, 'opened sideways, then upright: the portrait map');
+  await side.close();
+});

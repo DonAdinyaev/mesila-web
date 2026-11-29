@@ -252,13 +252,13 @@ function App() {
   const T = window.I18N;
   const [lang, setLang] = React.useState(T.lang);
   // Phones get the vertical-scroll map: no zoom buttons there
-  const [narrow, setNarrow] = React.useState(window.innerWidth < 600);
+  const [narrow, setNarrow] = React.useState(window.UI.width() < 600);
   // phone layout: the page itself scrolls the map
   React.useEffect(() => { document.documentElement.classList.toggle('page-scroll', narrow); }, [narrow]);
   React.useEffect(() => { try { history.scrollRestoration = 'manual'; } catch (e) {} }, []);
   // a phone held sideways: the panel is a column on the left (window.UI.isSide)
   const [side, setSide] = React.useState(window.UI.isSide());
-  React.useEffect(() => { const f = () => { setNarrow(window.innerWidth < 600); setSide(window.UI.isSide()); }; window.addEventListener('resize', f); return () => window.removeEventListener('resize', f); }, []);
+  React.useEffect(() => { const f = () => { setNarrow(window.UI.width() < 600); setSide(window.UI.isSide()); }; window.addEventListener('resize', f); return () => window.removeEventListener('resize', f); }, []);
   React.useEffect(() => {
     T.setLang(lang);
     document.documentElement.lang = lang;

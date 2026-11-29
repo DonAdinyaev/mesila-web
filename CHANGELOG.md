@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-29
+
+- **Turning the phone back upright leaves the map as it was:** while the "turn your phone upright" notice was up, the app underneath re-laid itself out for the wide screen (the map switched to its computer mode and zoom), so turning back showed it hugely enlarged. Now the app keeps its portrait layout while held sideways (the width it lays out for stays the portrait one, and the map ignores the sideways size), so turning back finds the map, its zoom and the page scroll as they were. Opening the app sideways and then turning it upright gives the normal portrait map.
+
 ## 2026-11-27
 
 - **Portrait only on phones:** a phone held sideways now gets a full-screen notice, a phone icon turning upright with "Turn your phone upright" and one line, in the app's language and theme (the animation stops with "reduce motion"). It is decided in CSS (touch-only, wider than tall, under 500px tall), so it shows the moment the phone turns and never on tablets or computers. A website can't lock the orientation on iPhone, hence a notice. The app stays loaded underneath, hidden, so turning back restores it exactly. The sideways side-panel layout remains for short computer windows.

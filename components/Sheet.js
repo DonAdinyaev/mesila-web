@@ -760,7 +760,7 @@ function useTouchGuard(sheetRef, bodyRef, snapRef) {
 // All moves are one CSS transition of the panel's height (and bottom, with the keyboard).
 function BottomSheet({ from, to, onSetFrom, onSetTo, onSwap, located, locating, onLocate, journey, when, setWhen, trips = [], tripIndex = 0, onSelectTrip, stationsKey }) {
   const T = window.I18N, UI = window.UI;
-  const phone = window.innerWidth < 600;
+  const phone = UI.width() < 600;   // the portrait width, also while held sideways
   // a phone held sideways: a column on the left, always full height (no positions to drag)
   const [side, setSide] = React.useState(UI.isSide());
   React.useEffect(() => { const f = () => setSide(UI.isSide()); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f); }, []);
