@@ -288,9 +288,16 @@ function Plat({ text }) {
   return <span style={{ font:'600 12px var(--font)', color:'var(--text-dim)', letterSpacing: 0, marginInlineStart: 8, whiteSpace:'nowrap' }}>{text}</span>;
 }
 
-function JourneyTimeline({ j, live, rt }) {
+function JourneyTimeline({ j, live, rt, ride }) {
   const [open, setOpen] = React.useState({});
   const T = window.I18N;
+  // riding (data/ride.js): the stops behind are dimmed, the next one stands out, and the
+  // current train's stops are opened
+  const gi = (li, k) => ride ? ride.stops.findIndex(s => s.leg === li && s.k === k) : -1;
+  const passed = (li, k) => !!ride && (ride.status === 'arrived' || gi(li, k) < ride.nextIndex);
+  const isNext = (li, k) => !!ride && ride.status !== 'arrived' && gi(li, k) === ride.nextIndex;
+  const dim = (li, k) => passed(li, k) ? { opacity: 0.4 } : null;
+  React.useEffect(() => { if (ride) setOpen(o => o[ride.leg] ? o : { ...o, [ride.leg]: true }); }, [ride && ride.leg]);
   // One width for the whole trip, so the line and markers stay in one straight column: the
   // widest time as drawn (e.g. "Tue 00:56" / "ג׳ 00:56"), measured, so the line sits just
   // beside the times
@@ -338,7 +345,7 @@ function JourneyTimeline({ j, live, rt }) {
           <TLNode kind={i === 0 ? 'start' : 'transfer'} colors={i === 0 ? [color] : [colorOf(j.legs[i - 1].line), color]}/>
         </div>
         <div style={{ flex: 1, minWidth: 0, paddingBottom: 10 }}>
-          <div style={{ font:'700 15px var(--font)', color:'var(--text)', letterSpacing:'-0.01em' }}>{T.station(ids[0])}<Plat text={plat}/></div>
+          <div style={{ font:'700 15px var(--font)', color:'var(--text)', letterSpacing:'-0.01em', ...dim(i, 0) }}>{T.station(ids[0])}<Plat text={plat}/></div>
           {i > 0 && <div style={{ font:'500 12px var(--font)', color: risky ? LATE : 'var(--text-dim)', fontWeight: risky ? 600 : 500, marginTop: 2 }}>{risky ? T.t('tightTransfer') : T.t('transferWait', wait)}</div>}
         </div>
       </div>
@@ -369,13 +376,14 @@ function JourneyTimeline({ j, live, rt }) {
           {open[i] && n > 1 && (
             <div style={{ marginTop: 6, display:'flex', flexDirection:'column', gap: 6 }}>
               {ids.slice(1, -1).map((id, k) => (
-                <div key={id} style={{ display:'flex', alignItems:'center', gap: 8, marginInlineStart: -(RAIL + 8) }}>
+                <div key={id} data-ride-stop={isNext(i, k + 1) ? 'next' : passed(i, k + 1) ? 'passed' : undefined} style={{ display:'flex', alignItems:'center', gap: 8, marginInlineStart: -(RAIL + 8), ...dim(i, k + 1) }}>
                   {/* a rail-wide box right under the rail, the stop centred in it */}
                   <span style={{ width: RAIL, flexShrink: 0, display:'flex', justifyContent:'center', position:'relative', zIndex: 1 }}>
                     <span style={{ width: TL.line + 2, height: TL.line + 2, borderRadius: '50%', background: color, boxShadow:'0 0 0 2px var(--surface)' }}></span>
                   </span>
                   <span style={{ font:'500 12px "JetBrains Mono", ui-monospace, monospace', color:'var(--text-dim)', flexShrink: 0 }}>{clockOf(j, leg.times[k + 1]).slice(-5)}</span>
-                  <span style={{ font:'500 13px/1.3 var(--font)', color:'var(--text-dim)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', minWidth: 0 }}>{T.station(id)}</span>
+                  <span style={{ font:'500 13px/1.3 var(--font)', color:'var(--text-dim)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', minWidth: 0,
+                    ...(isNext(i, k + 1) && { color: 'var(--text)', fontWeight: 700 }) }}>{T.station(id)}</span>
                 </div>
               ))}
             </div>
@@ -391,7 +399,7 @@ function JourneyTimeline({ j, live, rt }) {
           <TLNode kind="end" colors={[color]}/>
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ font:'700 15px var(--font)', color:'var(--text)', letterSpacing:'-0.01em' }}>{T.station(ids[n])}<Plat text={L && L.pt ? T.t('platform', L.pt) : null}/></div>
+          <div style={{ font:'700 15px var(--font)', color:'var(--text)', letterSpacing:'-0.01em', ...dim(i, n) }}>{T.station(ids[n])}<Plat text={L && L.pt ? T.t('platform', L.pt) : null}/></div>
           <div style={{ font:'500 12px var(--font)', color:'var(--text-dim)', marginTop: 2 }}>{T.t('arrive')}</div>
         </div>
       </div>
@@ -651,6 +659,119 @@ function TripSummary({ j, live, rt, index, count, onPrev, onNext, onSwap }) {
   );
 }
 
+// ---- Riding (data/ride.js): follows the phone's position along the trip on screen
+const israelAbs = () => { const n = window.SCHEDULE.israelNow(); return n.day * 1440 + n.min; };
+// Checks the position against the trip on screen and the trains on the same route that
+// have already left (when the time is "Now", the app moves on to the next departure as soon
+// as yours leaves). Once one of them is the ride, it alone is followed, and onRiding(trip)
+// tells the app to keep that trip on screen until the ride ends (onRiding(null)).
+function useRide(j, cands, here, rt, onRiding) {
+  const R = window.RIDE;
+  const list = !R ? [] : [j, ...(cands || [])].filter(Boolean)
+    .filter((x, i, a) => a.findIndex(y => R.keyOf(y) === R.keyOf(x)) === i);
+  const listKey = list.map(x => R.keyOf(x)).join('|');
+  const [states, setStates] = React.useState({});       // trip key -> ride state
+  const [now, setNow] = React.useState(israelAbs);
+  const latest = React.useRef({}); latest.current = { list, rt, j };
+  const active = (st) => st && (st.status === 'riding' || st.status === 'arrived');
+  // "End ride" means not now, for this route: no ride starts again until the route changes
+  const route = j ? j.legs[0].stationIds[0] + '>' + j.legs[j.legs.length - 1].stationIds.slice(-1)[0] : '';
+  const quiet = React.useRef(''); if (quiet.current && quiet.current !== route) quiet.current = '';
+  // of several trains that fit, the one whose timetable best matches where you are
+  const pick = (sts, xs) => xs.filter(x => active(sts[R.keyOf(x)]))
+    .sort((a, b) => Math.abs(sts[R.keyOf(a)].late || 0) - Math.abs(sts[R.keyOf(b)].late || 0))[0] || null;
+  const stepAll = (fix) => {
+    if (!R) return;
+    const n = israelAbs(); setNow(n);
+    setStates(prev => {
+      const { list, rt, j } = latest.current, out = {};
+      if (quiet.current) return prev;
+      const riding = pick(prev, list);
+      for (const x of riding ? [riding] : list) {
+        const k = R.keyOf(x);
+        out[k] = R.step(prev[k], x, j && k === R.keyOf(j) ? rt : null, fix, n);
+      }
+      // remember rides that ended, so they don't start again
+      for (const k in prev) if (!(k in out) && (prev[k].status === 'done' || prev[k].status === 'dismissed')) out[k] = prev[k];
+      return out;
+    });
+  };
+  React.useEffect(() => { stepAll(here); }, [here, listKey]);                  // each new position
+  React.useEffect(() => {                                                     // the clock
+    if (!R || !list.length) return;
+    const id = setInterval(() => stepAll(null), 15000);
+    return () => clearInterval(id);
+  }, [listKey]);
+  const rideJ = R && !quiet.current ? pick(states, list) : null;
+  const rideKey = rideJ ? R.keyOf(rideJ) : '';
+  React.useEffect(() => { if (onRiding) onRiding(rideJ); }, [rideKey]);
+  const v = rideJ ? R.view(states[rideKey], rideJ, j && rideKey === R.keyOf(j) ? rt : null, now) : null;
+  // a light tap when the ride starts, and when your stop (or change) is next
+  const told = React.useRef('');
+  const moment = !v ? '' : v.status === 'arrived' ? 'arrived' : v.getOff || v.changing ? 'off:' + v.nextIndex : 'riding';
+  React.useEffect(() => {
+    if (moment && moment !== told.current && moment !== 'arrived') haptic();
+    told.current = moment;
+  }, [moment]);
+  const end = () => { quiet.current = route; setStates(prev => rideKey && prev[rideKey] ? { ...prev, [rideKey]: { ...prev[rideKey], status: 'dismissed' } } : prev); };
+  return { view: v, end };
+}
+
+// The trip card while riding: where you are along the trip, what's next, when you arrive
+function RideCard({ v, j, rt, onEnd }) {
+  const T = window.I18N;
+  const color = (APP_LINES.find(l => l.id === v.line) || {}).color || 'var(--text)';
+  const base = Date.parse(j.day) / 864e5 * 1440;
+  const L = rt && rt[v.leg], delay = L ? (L.arr != null ? L.arr : L.dep) : null;
+  const arrived = v.status === 'arrived';
+  let label, big, right = null, sub = null, strong = false;
+  if (arrived) { label = T.t('rideArrived'); big = T.station(v.dest); }
+  else if (v.changing) {
+    label = T.t('rideChangeHere'); big = T.t('train', v.train);
+    right = v.nextIn > 0 ? T.t('rideIn', v.nextIn) : T.t('rideNow');
+    sub = T.t('toward', T.station(v.terminus)) + (L && L.pf ? ' · ' + T.t('platform', L.pf) : '');
+  } else {
+    strong = v.getOff;
+    label = v.change ? T.t('rideChangeNext') : v.getOff ? T.t('rideGetOffNext') : T.t('rideNext');
+    big = T.station(v.next);
+    right = v.nextIn > 0 ? T.t('rideIn', v.nextIn) : T.t('rideNow');
+  }
+  return (
+    <div data-ride={v.status} style={{ padding: '2px 16px 12px', animation: 'fadeIn 180ms ease-out' }}>
+      {/* on which train, and a way out if this isn't your ride */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, font: '500 12px var(--font)', color: 'var(--text-dim)', minHeight: 24 }}>
+        {arrived
+          ? <span aria-hidden="true" style={{ color: ONTIME, fontWeight: 700 }}>✓</span>
+          : <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: ONTIME, flexShrink: 0, animation: 'mesilaPulse 2s ease-in-out infinite' }}/>}
+        <LineBadge lineId={v.line} size={16}/>
+        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{T.t('rideOn', v.train, T.station(v.terminus))}</span>
+        {!arrived && <button onClick={onEnd} data-ride-end="" style={{ marginInlineStart: 'auto', flexShrink: 0, border: '1px solid var(--chip-border)', background: 'var(--chip-bg)',
+          borderRadius: 999, padding: '3px 10px', font: '600 11px var(--font)', color: 'var(--text)', cursor: 'pointer' }}>{T.t('rideEnd')}</button>}
+      </div>
+      {/* what's next: the next stop (or your stop, or the next train) and in how long */}
+      <div style={{ marginTop: 6 }}>
+        <span style={{ display: 'inline-block', font: '600 12px var(--font)', borderRadius: 6, padding: strong ? '2px 8px' : 0,
+          background: strong ? 'var(--text)' : 'transparent', color: strong ? 'var(--surface)' : arrived ? ONTIME : 'var(--text-dim)' }}>{label}</span>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 2 }}>
+          <div data-ride-next="" style={{ flex: 1, minWidth: 0, font: '700 22px/1.2 var(--font)', letterSpacing: '-0.01em', color: 'var(--text)' }}>{big}</div>
+          {right && <div style={{ flexShrink: 0, font: '600 15px "JetBrains Mono", ui-monospace, monospace', color: 'var(--text)' }}>{right}</div>}
+        </div>
+        {sub && <div style={{ font: '500 12px var(--font)', color: 'var(--text-dim)', marginTop: 2 }}>{sub}</div>}
+      </div>
+      {/* how far along the whole trip */}
+      <div aria-hidden="true" style={{ marginTop: 10, height: 4, borderRadius: 2, background: 'var(--chip-border)', overflow: 'hidden' }}>
+        <div style={{ height: '100%', width: `${Math.round(v.progress * 100)}%`, background: color, borderRadius: 2, transition: 'width 600ms ease' }}/>
+      </div>
+      {!arrived && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, font: '500 12px var(--font)', color: 'var(--text-dim)', flexWrap: 'wrap' }}>
+          <span>{v.arriveIn > 0 ? T.t('rideArrive', clockOf(j, v.arriveAt - base), v.arriveIn) : T.t('rideArriveNow', clockOf(j, v.arriveAt - base))}</span>
+          {delay != null && <> · <LiveStatus d={Math.max(delay, 0)}/></>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---- Panel building blocks
 
 // The part of the page the phone actually shows (Safari's visual viewport), kept up to
@@ -758,14 +879,15 @@ function useTouchGuard(sheetRef, bodyRef, snapRef) {
 // to the visible area above it. When the keyboard closes the panel returns to the card,
 // riding down with the keyboard in one movement.
 // All moves are one CSS transition of the panel's height (and bottom, with the keyboard).
-function BottomSheet({ from, to, onSetFrom, onSetTo, onSwap, located, locating, onLocate, journey, when, setWhen, trips = [], tripIndex = 0, onSelectTrip, stationsKey }) {
+function BottomSheet({ from, to, onSetFrom, onSetTo, onSwap, located, locating, onLocate, journey, when, setWhen, trips = [], tripIndex = 0, onSelectTrip, stationsKey, here, rideCandidates, onRiding }) {
   const T = window.I18N, UI = window.UI;
-  const phone = window.innerWidth < 600;
+  const phone = UI.width() < 600;   // the portrait width, also while held sideways
   // a phone held sideways: a column on the left, always full height (no positions to drag)
   const [side, setSide] = React.useState(UI.isSide());
   React.useEffect(() => { const f = () => setSide(UI.isSide()); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f); }, []);
   const hasTrip = !!journey;
   const rt = useLiveDelays(journey);
+  const ride = useRide(journey, rideCandidates, here, rt, onRiding);   // on the train: the ride card replaces the trip card
   const [snap, setSnap] = React.useState('rest');
   const [searching, setSearching] = React.useState(false);
   const [suggestSlot, setSuggestSlot] = React.useState(null);   // inside the search card
@@ -792,6 +914,7 @@ function BottomSheet({ from, to, onSetFrom, onSetTo, onSwap, located, locating, 
     const ro = new ResizeObserver(measure);
     if (contentRef.current) ro.observe(contentRef.current);
     if (sumRef.current && sumRef.current.firstChild) ro.observe(sumRef.current.firstChild);
+    if (sumRef.current) ro.observe(sumRef.current);   // whichever card it holds (trip card or ride card)
     window.addEventListener('resize', measure);
     return () => { ro.disconnect(); window.removeEventListener('resize', measure); };
   }, [hasTrip]);
@@ -839,7 +962,8 @@ function BottomSheet({ from, to, onSetFrom, onSetTo, onSwap, located, locating, 
     setSnap(t);
   };
   const tapHandle = () => goSnap(snap === 'rest' ? 'half' : snap === 'half' && hasTrip ? 'full' : 'rest');
-  const go = (d) => { if (onSelectTrip && tripIndex + d >= 0 && tripIndex + d < trips.length) onSelectTrip(tripIndex + d); };
+  // earlier / later trip (not while riding one: a swipe shouldn't swap the train you're on)
+  const go = (d) => { if (!ride.view && onSelectTrip && tripIndex + d >= 0 && tripIndex + d < trips.length) onSelectTrip(tripIndex + d); };
   const onEnd = ({ dx, dy: ddy, axis, top, vy = 0 }, fromBody) => {
     setDy(null);
     if (axis === 'x') {
@@ -933,8 +1057,10 @@ function BottomSheet({ from, to, onSetFrom, onSetTo, onSwap, located, locating, 
         {journey && (
           <div data-trip-card="">
             <div ref={sumRef} style={{ overflow:'hidden', minHeight: 0 }}>
-              <TripSummary j={journey} live={!when} rt={rt} index={tripIndex} count={trips.length}
-                onPrev={() => go(-1)} onNext={() => go(1)}/>
+              {ride.view
+                ? <RideCard v={ride.view} j={journey} rt={rt} onEnd={ride.end}/>
+                : <TripSummary j={journey} live={!when} rt={rt} index={tripIndex} count={trips.length}
+                    onPrev={() => go(-1)} onNext={() => go(1)}/>}
             </div>
           </div>
         )}
@@ -993,7 +1119,7 @@ function BottomSheet({ from, to, onSetFrom, onSetTo, onSwap, located, locating, 
           {/* the selected trip's timeline */}
           {journey && (
             <div key={tripIndex} style={{ padding: '14px 16px 16px', animation: 'fadeIn 180ms ease-out' }}>
-              <JourneyTimeline j={journey} live={!when} rt={rt}/>
+              <JourneyTimeline j={journey} live={!when} rt={rt} ride={ride.view}/>
               <TimetableNote borrowed={journey.borrowed}/>
             </div>
           )}

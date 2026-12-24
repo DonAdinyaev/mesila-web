@@ -472,7 +472,7 @@ function distSeg(p, a, b) {
 function MapSVG({ route, from, to, onPickStation, visibleLines, focusTick, zoomCmd, density, lang, fontKey, here, centerHereTick, openCenterTick }) {
   const T = window.I18N, he = T.lang === 'he';
   const svgRef = React.useRef(null);
-  const [mobile, setMobile] = React.useState(() => window.innerWidth < MOBILE_MAX);
+  const [mobile, setMobile] = React.useState(() => window.UI.width() < MOBILE_MAX);
   LY = mobile ? LAYOUT_M : LAYOUT_D;
   const [view, setViewRaw] = React.useState({ x: 0, y: 0, k: 1 });
   // Keep the map inside its bounds: an edge can reach the screen edge but not
@@ -521,6 +521,8 @@ function MapSVG({ route, from, to, onPickStation, visibleLines, focusTick, zoomC
   React.useEffect(() => {
     const svg = svgRef.current;
     const ro = new ResizeObserver(() => {
+      // a phone held sideways (the app hidden behind the notice): keep the portrait map as it is
+      if (window.UI.rotated()) return;
       const r = svg.getBoundingClientRect(), mob = r.width < MOBILE_MAX, L = mob ? LAYOUT_M : LAYOUT_D;
       setMobile(mob);
       // phone: the map's width is the screen width (its height follows); desktop: fit

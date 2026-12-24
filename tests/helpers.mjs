@@ -38,10 +38,12 @@ const FAKE_KEYBOARD = () => {
   window.__kb = (top, h) => { fake.offsetTop = top; fake.height = h; fake.dispatchEvent(new Event('resize')); };
 };
 
-export async function openApp(browser, base, { lang = 'en', phone = true, keyboard = false, landscape = false, viewport = { width: 1280, height: 860 } } = {}) {
+export async function openApp(browser, base, { lang = 'en', phone = true, keyboard = false, landscape = false, viewport = { width: 1280, height: 860 }, geo = null, time = null } = {}) {
   const ctx = await browser.newContext(phone
     ? { ...devices[landscape ? 'iPhone 13 landscape' : 'iPhone 13'], timezoneId: 'Asia/Jerusalem' }
     : { viewport, timezoneId: 'Asia/Jerusalem' });
+  // a phone position (and permission to read it), for location features
+  if (geo) { await ctx.grantPermissions(['geolocation']); await ctx.setGeolocation(geo); }
   await ctx.route('https://unpkg.com/**', (r) => {
     const m = new URL(r.request().url()).pathname.match(/^\/(@?[^@]+)@[^/]+\/(.*)$/);
     r.fulfill({ path: path.join(ROOT, 'node_modules', m[1], m[2]), contentType: 'application/javascript' });
@@ -51,6 +53,7 @@ export async function openApp(browser, base, { lang = 'en', phone = true, keyboa
   await ctx.addInitScript((lang) => { try { localStorage.setItem('mesila.lang', lang); } catch (e) {} }, lang);
   if (keyboard) await ctx.addInitScript(FAKE_KEYBOARD);
   const page = await ctx.newPage();
+  if (time) await page.clock.setFixedTime(time);   // a fixed clock (timers still run)
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(base);

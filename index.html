@@ -126,6 +126,7 @@ window.safeBottom = () => { const p = document.getElementById('sab-probe'); retu
 <script src="data/timetable.js?v=20261220"></script>
 <script src="data/schedule.js?v=7"></script>
 <script src="data/live.js?v=2"></script>
+<script src="data/ride.js?v=1"></script>
 <script type="text/babel" src="components/MapSVG.js?v=107"></script>
 <script type="text/babel" src="components/Sheet.js?v=81"></script>
 
@@ -252,13 +253,13 @@ function App() {
   const T = window.I18N;
   const [lang, setLang] = React.useState(T.lang);
   // Phones get the vertical-scroll map: no zoom buttons there
-  const [narrow, setNarrow] = React.useState(window.innerWidth < 600);
+  const [narrow, setNarrow] = React.useState(window.UI.width() < 600);
   // phone layout: the page itself scrolls the map
   React.useEffect(() => { document.documentElement.classList.toggle('page-scroll', narrow); }, [narrow]);
   React.useEffect(() => { try { history.scrollRestoration = 'manual'; } catch (e) {} }, []);
   // a phone held sideways: the panel is a column on the left (window.UI.isSide)
   const [side, setSide] = React.useState(window.UI.isSide());
-  React.useEffect(() => { const f = () => { setNarrow(window.innerWidth < 600); setSide(window.UI.isSide()); }; window.addEventListener('resize', f); return () => window.removeEventListener('resize', f); }, []);
+  React.useEffect(() => { const f = () => { setNarrow(window.UI.width() < 600); setSide(window.UI.isSide()); }; window.addEventListener('resize', f); return () => window.removeEventListener('resize', f); }, []);
   React.useEffect(() => {
     T.setLang(lang);
     document.documentElement.lang = lang;
@@ -281,7 +282,9 @@ function App() {
   // it if the user has already moved the map meanwhile)
   const [openCenter, setOpenCenter] = React.useState(0), openCentred = React.useRef(false);
   const firstFix = () => { if (!openCentred.current) { openCentred.current = true; setOpenCenter(1); } };
-  const toHere = (pos) => ({ lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy || 0 });
+  // speed (m/s, when the phone knows it) and time: ride mode uses them to tell a moving train (data/ride.js)
+  const toHere = (pos) => ({ lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy || 0,
+    speed: pos.coords.speed != null && !isNaN(pos.coords.speed) ? pos.coords.speed : null, t: pos.timestamp || Date.now() });
   const hereRef = React.useRef(null); hereRef.current = here;
   const locate = React.useCallback((manual) => {
     if (!navigator.geolocation || !window.SCHEDULE || !window.SCHEDULE.nearest) return;
@@ -393,8 +396,20 @@ function App() {
   const selectTrip = (i) => { const j = trips.list[i]; if (j) setSelKey(tripKey(j)); };
   // Map highlight; kept as the same object while its stations and lines don't change,
   // so the minute tick doesn't re-zoom the map or re-open the sheet.
+  // Riding (data/ride.js): the trains on this route that have left and not yet arrived, for
+  // ride mode to recognise the one you're on (only while the phone's position is known and
+  // the time is "Now"); once it does, that trip stays on screen until the ride ends.
+  const [rideTrip, setRideTrip] = React.useState(null);
+  React.useEffect(() => { setRideTrip(null); }, [from, to, when]);
+  const rideCandidates = React.useMemo(() => {
+    if (!here || when || !window.SCHEDULE || !window.RIDE || !from || !to || from === to) return [];
+    const n = window.SCHEDULE.israelNow(), nowAbs = n.day * 1440 + n.min;
+    const alt = window.SCHEDULE.alternatives(from, to, lineFilter, { day: n.day, min: Math.max(0, n.min - 180) }, { later: 15, earlier: 0 });
+    return alt.list.filter(j => { const b = Date.parse(j.day) / 864e5 * 1440; return b + j.depart <= nowAbs + 5 && b + j.arrive + 20 >= nowAbs; });
+  }, [from, to, when, nowKey, lineFilter, !!here]);
+  const shownTrip = rideTrip || journey;
   const routeRaw = !from || !to || from === to ? null
-    : window.SCHEDULE.toPath(journey, lineFilter);
+    : window.SCHEDULE.toPath(shownTrip, lineFilter);
   const routeKey = routeRaw ? routeRaw.map(r => r.id + ':' + r.line).join(',') : '';
   const route = React.useMemo(() => routeRaw, [routeKey]);
 
@@ -441,7 +456,7 @@ function App() {
       {/* No trains for the chosen stations: a thin message riding just above the panel's top
           edge, like the X (--sheet-h), so it stays above the panel at any height. Sideways: at
           the top of the map, beside the panel column. */}
-      {from && to && from !== to && !journey && (
+      {from && to && from !== to && !shownTrip && (
         <div data-no-trains="" role="status" style={{ position:'fixed', zIndex: 7, pointerEvents:'none', display:'flex', justifyContent:'center',
             left: `calc(env(safe-area-inset-left, 0px) + ${side ? window.UI.EDGE + window.UI.SIDE_W + 8 : 60}px)`, right: 'calc(env(safe-area-inset-right, 0px) + 60px)',
             ...(side ? { top: `calc(env(safe-area-inset-top, 0px) + ${window.UI.TOP_ROW + 6}px)` }
@@ -456,7 +471,7 @@ function App() {
       {/* route view: clear the trip (back to the form); on the other side from the location button.
           It rides on the panel's top edge (--sheet-h, kept by the panel), moving with it the way
           the panel moves (same transition; none while a finger drags it, see the CSS) */}
-      {journey && (
+      {shownTrip && (
         <button data-clear-trip="" onClick={clearTrip} title={T.t('clearTrip')} aria-label={T.t('clearTrip')} style={{ position:'fixed', left: 12, zIndex: 4,
             bottom: `calc(env(safe-area-inset-bottom, 0px) + ${window.UI.EDGE + window.UI.LOCATE_GAP}px + var(--sheet-h, var(--sheet-rest, 140px)))`, transition: `bottom 300ms cubic-bezier(.2,.7,.2,1)`,
             // sideways: at the top of the map, just right of the panel column
@@ -493,9 +508,10 @@ function App() {
         onSetFrom={setFrom} onSetTo={setTo}
         located={located} locating={locating} onLocate={() => locate(true)}
         onSwap={onSwap}
-        journey={journey} when={when} setWhen={setWhen}
+        journey={shownTrip} when={when} setWhen={setWhen}
         trips={trips.list} tripIndex={selIdx} onSelectTrip={selectTrip}
         stationsKey={(from || '') + '>' + (to || '')}
+        here={here} rideCandidates={rideCandidates} onRiding={setRideTrip}
       />
 
       {tweaksOpen && (
