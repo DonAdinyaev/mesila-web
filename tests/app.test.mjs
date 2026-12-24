@@ -326,3 +326,84 @@ test('turning the phone sideways and back leaves the map as it was (no zoom, sam
   assert.deepEqual(got, want, 'opened sideways, then upright: the portrait map');
   await side.close();
 });
+
+test('ride mode: starts by itself when moving along the trip, follows it, ends on arrival', async () => {
+  // a weekday morning in the timetable, standing at Netanya station
+  const day = await (async () => { const a = await openApp(browser, server.url); const d = await a.page.evaluate(() => window.TIMETABLE.start); await a.close(); return d; })();
+  const at = (hhmm) => new Date(new Date(`${day}T00:00:00Z`).getTime() + 3 * 864e5 + (Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)) - 120) * 60e3);   // Israel winter = UTC+2
+  const netanya = { latitude: 32.32, longitude: 34.869, accuracy: 20 };
+  const app = await openApp(browser, server.url, { geo: netanya, time: at('08:00') });
+  const { page, ctx } = app;
+  const N = await page.evaluate(() => { const i = window.TIMETABLE.stations.indexOf('netanya'); return window.TIMETABLE.coords[i]; });
+  await ctx.setGeolocation({ latitude: N[0], longitude: N[1], accuracy: 20 });
+  await app.choose('from', 'Netan', 'netanya');
+  await app.choose('to', 'Savid', 'savidor');
+  // the trip the app shows, and where its train is at a given minute
+  const trip = await page.evaluate(() => {
+    const lines = new Set(window.MESILA.LINES.map(l => l.id));
+    const n = window.SCHEDULE.israelNow(), alt = window.SCHEDULE.alternatives('netanya', 'savidor', lines, n), j = alt.list[alt.index];
+    return { stops: window.RIDE.stopsOf(j, null).map(s => ({ id: s.id, t: s.t, at: s.at })), base: Date.parse(j.day) / 864e5 * 1440, train: j.legs[0].train };
+  });
+  const where = (m) => {
+    const s = trip.stops; let i = 0; while (i < s.length - 1 && s[i + 1].t <= m) i++;
+    const a = s[i], b = s[Math.min(i + 1, s.length - 1)], f = b.t > a.t ? Math.min(1, Math.max(0, (m - a.t) / (b.t - a.t))) : 1;
+    return { latitude: a.at[0] + (b.at[0] - a.at[0]) * f, longitude: a.at[1] + (b.at[1] - a.at[1]) * f, accuracy: 20 };
+  };
+  const goTo = async (m) => {   // the clock at minute m of the trip's day, the phone where the train is then
+    const ms = (m - trip.base) * 60e3 - 120 * 60e3 + new Date(`${day}T00:00:00Z`).getTime() + 3 * 864e5;
+    await page.clock.setFixedTime(new Date(ms)); await ctx.setGeolocation(where(m)); await app.wait(350);
+  };
+  const dep = trip.stops[0].t, arr = trip.stops[trip.stops.length - 1].t;
+  // waiting at the station before the train leaves: still the ordinary trip card
+  await goTo(dep - 3); await goTo(dep - 2);
+  assert.equal(await page.locator('[data-ride]').count(), 0, 'not riding while waiting on the platform');
+  // the train leaves: after two position updates on the route, the ride starts
+  await goTo(dep + 1.5); await goTo(dep + 2.5); await goTo(dep + 3);
+  assert.equal(await page.locator('[data-ride]').getAttribute('data-ride'), 'riding', 'riding');
+  // several trains run on this route within minutes: it's the one that fits where you are
+  assert.ok((await page.locator('[data-ride]').textContent()).includes(`train ${trip.train} `), `on train ${trip.train}`);
+  const next = await page.locator('[data-ride-next]').textContent();
+  assert.ok(next && next.length > 2, `the next stop is shown (${next})`);
+  assert.equal(await page.locator('[data-trip-card] button[aria-label="Later"]').count(), 0, 'no earlier/later while riding');
+  // the timeline (panel opened) marks the stops behind and the next one
+  await app.handle().click(); await app.handle().click(); await app.wait(500);
+  assert.ok(await page.locator('[data-ride-stop="next"]').count() + await page.locator('[data-ride-stop="passed"]').count() > 0, 'the timeline shows progress');
+  await app.handle().click(); await app.wait(500);
+  // nearly there: "your stop is next"
+  await goTo(arr - 3);
+  assert.ok((await page.locator('[data-ride]').textContent()).includes('Your stop is next'), 'your stop is next');
+  // at the destination: arrived
+  await goTo(arr); await goTo(arr + 0.5);
+  assert.equal(await page.locator('[data-ride]').getAttribute('data-ride'), 'arrived', 'arrived');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+});
+
+test('ride mode: a wrong guess can be ended, and standing still never starts a ride', async () => {
+  const day = await (async () => { const a = await openApp(browser, server.url); const d = await a.page.evaluate(() => window.TIMETABLE.start); await a.close(); return d; })();
+  const base = new Date(`${day}T00:00:00Z`).getTime() + 3 * 864e5;
+  const app = await openApp(browser, server.url, { geo: { latitude: 32.32, longitude: 34.869, accuracy: 20 }, time: new Date(base + (8 * 60 - 120) * 60e3) });
+  const { page, ctx } = app;
+  await app.choose('from', 'Netan', 'netanya');
+  await app.choose('to', 'Savid', 'savidor');
+  const trip = await page.evaluate(() => {
+    const lines = new Set(window.MESILA.LINES.map(l => l.id)), n = window.SCHEDULE.israelNow();
+    const alt = window.SCHEDULE.alternatives('netanya', 'savidor', lines, n), j = alt.list[alt.index], s = window.RIDE.stopsOf(j, null);
+    return { dep: s[0].t, base: Date.parse(j.day) / 864e5 * 1440, a: s[0].at, b: s[1].at };
+  });
+  const clockAt = (m) => page.clock.setFixedTime(new Date(base + (m - trip.base - 120) * 60e3));
+  // standing on the platform well after departure time: no ride
+  for (const m of [trip.dep + 1, trip.dep + 2, trip.dep + 3]) { await clockAt(m); await ctx.setGeolocation({ latitude: trip.a[0], longitude: trip.a[1], accuracy: 20 }); await app.wait(300); }
+  assert.equal(await page.locator('[data-ride]').count(), 0, 'standing still: no ride');
+  // moving along: a ride; "End ride" goes back to the trip card and it doesn't come back
+  for (const [m, f] of [[trip.dep + 4, 0.5], [trip.dep + 5, 0.8]]) {
+    await clockAt(m); await ctx.setGeolocation({ latitude: trip.a[0] + (trip.b[0] - trip.a[0]) * f, longitude: trip.a[1] + (trip.b[1] - trip.a[1]) * f, accuracy: 20 }); await app.wait(300);
+  }
+  assert.equal(await page.locator('[data-ride]').count(), 1, 'riding');
+  await page.locator('[data-ride-end]').click(); await app.wait(300);
+  assert.equal(await page.locator('[data-ride]').count(), 0, 'ended: the trip card again');
+  await clockAt(trip.dep + 6); await ctx.setGeolocation({ latitude: trip.b[0], longitude: trip.b[1], accuracy: 20 }); await app.wait(300);
+  assert.equal(await page.locator('[data-ride]').count(), 0, 'stays ended for this trip');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+});

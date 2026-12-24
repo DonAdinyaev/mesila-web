@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-24
+
+- **Ride mode:** the app notices by itself that you're on the trip you planned, and follows you along it. Around departure, once the phone's position is on the trip's route and moving like a train (two position updates in a row, and where that train's timetable puts it), the trip card becomes a ride card: the train you're on, the next stop and how many minutes to it, a progress bar, and the arrival time with any live delay. When your stop or a change of trains is next it says so plainly ("Your stop is next", "Change trains at the next stop"), with a light haptic tap; at the change station it shows the next train, its platform and when it leaves. The timeline dims the stops behind you and opens the current train's stops. It ends by itself on arrival ("You've arrived"), when you leave the route, or well after the arrival time; "End ride" turns it off for that route. With the time set to "Now" the app moves on to the next departure once yours leaves, so ride mode also checks the trains on the route that already left, picks the one whose timetable fits where you are (several can run minutes apart), and keeps that trip on screen until the ride ends. All of it runs on the phone, from the trip, the stations' coordinates and the phone's position (`data/ride.js`); nothing is sent anywhere.
+
 ## 2026-11-29
 
 - **Turning the phone back upright leaves the map as it was:** while the "turn your phone upright" notice was up, the app underneath re-laid itself out for the wide screen (the map switched to its computer mode and zoom), so turning back showed it hugely enlarged. Now the app keeps its portrait layout while held sideways (the width it lays out for stays the portrait one, and the map ignores the sideways size), so turning back finds the map, its zoom and the page scroll as they were. Opening the app sideways and then turning it upright gives the normal portrait map.

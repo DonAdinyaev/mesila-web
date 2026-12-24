@@ -20,6 +20,7 @@
   - **Desktop:** the full map with pan and zoom.
   - **Phone (under 600 px wide):** a tall, narrow version that scrolls only up and down, so every station is reachable with one finger.
 - **English and Hebrew:** switch with the עב / EN button. Station names, line names and the whole interface are translated, and Hebrew runs right to left.
+- **Ride mode:** once you're on the train you planned, the app notices by itself (your position moving along the trip's route at the train's time) and the trip card becomes a ride card: the next stop and minutes to it, progress, arrival time, and a clear "your stop is next" / "change trains at the next stop". It ends by itself on arrival. Everything stays on the phone.
 - **Night trains:** the overnight service runs as part of line 3 (Nahariya – Modi'in) and the high-speed line (Herzliya – Jerusalem) with fewer stops. It's always included in trip planning and marked with a moon.
 - **Light and dark themes**, plus a choice of English and Hebrew fonts.
 
@@ -97,6 +98,7 @@ data/network.js         Lines, stations, desktop + phone coordinates
 data/timetable.js       Planned Israel Railways timetable (GENERATED from GTFS, don't edit)
 data/schedule.js        Matches trains to map lines; timetable trip planner
 data/live.js            Live delays for the trip on screen (through relay/)
+data/ride.js            Ride mode: recognises the train you're on from your position and follows the trip
 relay/worker.js         Cloudflare Worker relaying live delays from the Israel Railways API
 tools/build_timetable.py  Builds data/timetable.js from the Ministry of Transport GTFS feed
 data/i18n.js            English/Hebrew strings, station, line and place names
