@@ -583,7 +583,7 @@ function useSwipe({ onDrag, onEnd, scrollRef }) {
 
 // Compact trip card: always visible at the top of the sheet. Arrows (and swipes)
 // move between alternative trips, ordered by departure time.
-function TripSummary({ j, live, rt, index, count, onPrev, onNext, onSwap }) {
+function TripSummary({ j, live, rt, index, count, onPrev, onNext, onSwap, onStartRide }) {
   const T = window.I18N, rtl = T.dir === 'rtl';
   const first = rt && rt[0], last = rt && rt[rt.length - 1];
   const wait = j.depart + (first && first.dep != null ? first.dep : 0) - j.start;
@@ -614,6 +614,14 @@ function TripSummary({ j, live, rt, index, count, onPrev, onNext, onSwap }) {
           <div style={{ display:'flex', alignItems:'baseline', gap: 10, flexWrap:'wrap' }}>
             <div style={{ font: '700 26px var(--font)', letterSpacing: '-0.02em', color: 'var(--text)', whiteSpace:'nowrap' }}>{fmtMin(j.arrive - j.depart)}</div>
             <div style={{ font: '500 13px "JetBrains Mono", ui-monospace, monospace', color: 'var(--text-dim)', whiteSpace:'nowrap' }}><LiveClock j={j} m={j.depart} d={first && first.dep} small/> {rtl ? '←' : '→'} <LiveClock j={j} m={j.arrive} d={last && last.arr} small/></div>
+            {/* start following the ride now (it also starts by itself once the train moves) */}
+            {onStartRide && <button onClick={onStartRide} data-ride-start="" style={{
+              marginInlineStart: 'auto', alignSelf: 'center', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 6,
+              border: 'none', background: 'var(--text)', color: 'var(--surface)', borderRadius: 999, padding: '6px 12px',
+              font: '600 12px var(--font)', cursor: 'pointer' }}>
+              <svg width="9" height="10" viewBox="0 0 9 10" aria-hidden="true" style={{ transform: rtl ? 'scaleX(-1)' : 'none' }}><path d="M1 1l7 4-7 4z" fill="currentColor"/></svg>
+              {T.t('rideStart')}
+            </button>}
             {/* the way back: swap From and To */}
             {onSwap && <button onClick={onSwap} title={T.t('swap')} aria-label={T.t('swap')} data-swap="" style={{
               marginInlineStart: 'auto', alignSelf: 'center', width: 32, height: 32, borderRadius: 16, flexShrink: 0,
@@ -714,7 +722,15 @@ function useRide(j, cands, here, rt, onRiding) {
     told.current = moment;
   }, [moment]);
   const end = () => { quiet.current = route; setStates(prev => rideKey && prev[rideKey] ? { ...prev, [rideKey]: { ...prev[rideKey], status: 'dismissed' } } : prev); };
-  return { view: v, end };
+  // "Start ride": the trip on screen, right away (also after "End ride")
+  const start = () => {
+    if (!R || !j) return;
+    quiet.current = '';
+    const k = R.keyOf(j), n = israelAbs(); setNow(n);
+    setStates(prev => ({ ...prev, [k]: R.start(prev[k], j, n) }));
+  };
+  const canStart = !!(R && j && !v && R.canStart(j, rt, now));
+  return { view: v, end, start, canStart };
 }
 
 // The trip card while riding: where you are along the trip, what's next, when you arrive
@@ -766,6 +782,8 @@ function RideCard({ v, j, rt, onEnd }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, font: '500 12px var(--font)', color: 'var(--text-dim)', flexWrap: 'wrap' }}>
           <span>{v.arriveIn > 0 ? T.t('rideArrive', clockOf(j, v.arriveAt - base), v.arriveIn) : T.t('rideArriveNow', clockOf(j, v.arriveAt - base))}</span>
           {delay != null && <> · <LiveStatus d={Math.max(delay, 0)}/></>}
+          {/* no position on the route: where it is comes from the timetable */}
+          {v.byTime && <span data-ride-bytime=""> · {T.t('rideByTimetable')}</span>}
         </div>
       )}
     </div>
@@ -1060,7 +1078,7 @@ function BottomSheet({ from, to, onSetFrom, onSetTo, onSwap, located, locating, 
               {ride.view
                 ? <RideCard v={ride.view} j={journey} rt={rt} onEnd={ride.end}/>
                 : <TripSummary j={journey} live={!when} rt={rt} index={tripIndex} count={trips.length}
-                    onPrev={() => go(-1)} onNext={() => go(1)}/>}
+                    onPrev={() => go(-1)} onNext={() => go(1)} onStartRide={ride.canStart ? ride.start : null}/>}
             </div>
           </div>
         )}

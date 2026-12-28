@@ -31,6 +31,8 @@ window.RIDE = (() => {
   // (a position also has to fit the train's timetable: see step)
   const SHOW_ARRIVED = 3;       // minutes the "arrived" card stays
   const LATE_MAX = 15;          // minutes late a train can be and still be taken for yours
+  const GPS_STALE = 2;          // minutes without a position on the route: follow the timetable instead
+  const START_EARLY = 10;       // minutes before departure from when a ride can be started by hand
 
   const keyOf = (j) => j ? j.day + ':' + j.legs.map(l => l.train + '@' + l.depart).join(',') : '';
 
@@ -84,6 +86,9 @@ window.RIDE = (() => {
 
     if (s.status === 'arrived') { if (nowAbs - s.since >= SHOW_ARRIVED) s.status = 'done'; return s; }
     if (s.status === 'riding' && nowAbs > end.t + AFTER) { s.status = 'done'; return s; }
+    // no position on the route lately (location off, a tunnel): the timetable says when it arrives
+    const gpsStale = !s.gpsAt || nowAbs - s.gpsAt > GPS_STALE;
+    if (s.status === 'riding' && gpsStale && nowAbs >= end.t) { s.status = 'arrived'; s.since = nowAbs; return s; }
     if (!fix) return s;
     if (s.last && fix.t === s.last.t) return s;           // the same reading again: it counts once
 
@@ -92,8 +97,9 @@ window.RIDE = (() => {
     // speed: the phone's own when it has one, else from the last two positions
     let speed = fix.speed != null && fix.speed >= 0 ? fix.speed : null;
     if (speed == null && s.last && fix.t > s.last.t + 2000) speed = dist(s.last.p, p) / ((fix.t - s.last.t) / 1000);
-    s.last = { p, t: fix.t }; s.pos = pos; s.speed = speed;
+    s.last = { p, t: fix.t }; s.speed = speed;
     const tol = Math.max(NEAR_ROUTE, (fix.acc || 0) * 1.5, pos.len * BEND);
+    if (s.status === 'idle') s.pos = pos;
 
     if (s.status === 'idle') {
       // this train could be here now: its timetable puts it at this point between 3 minutes
@@ -104,24 +110,55 @@ window.RIDE = (() => {
       const onTime = s.late >= -3 && s.late <= LATE_MAX;
       const looks = inWindow && onTime && nowAbs >= first.t - 2 && pos.d <= tol && ((speed || 0) >= MOVING || pos.along >= LEFT_START);
       s.hits = looks ? s.hits + 1 : 0;
-      if (s.hits >= 2) { s.status = 'riding'; s.since = nowAbs; s.off = 0; }
+      if (s.hits >= 2) { s.status = 'riding'; s.since = nowAbs; s.off = 0; s.gpsAt = nowAbs; }
       return s;
     }
-    // riding
-    if (pos.d > Math.max(OFF_ROUTE, tol * 2)) { if (++s.off >= 3) s.status = 'done'; return s; }
-    s.off = 0;
+    // riding. Off the route: a ride that started by itself ends; one started by hand carries on
+    // by the timetable (the position may just be poor), until it arrives or is ended.
+    if (pos.d > Math.max(OFF_ROUTE, tol * 2)) { if (!s.manual && ++s.off >= 3) s.status = 'done'; return s; }
+    s.off = 0; s.pos = pos; s.gpsAt = nowAbs;
     if (pos.total - pos.along <= AT_END && ((speed || 0) < 3 || nowAbs >= end.t - 1)) { s.status = 'arrived'; s.since = nowAbs; }
     return s;
   }
 
+  // Started by hand ("Start ride"): riding right away, followed by position when there is one
+  // on the route, else by the timetable
+  function start(state, j, nowAbs) {
+    const key = keyOf(j);
+    const s = !state || state.key !== key ? fresh(key) : { ...state };
+    return { ...s, status: 'riding', manual: true, since: nowAbs, off: 0, hits: 0 };
+  }
+  // the "Start ride" button shows from a little before departure until arrival
+  function canStart(j, rt, nowAbs) {
+    if (!j) return false;
+    const stops = stopsOf(j, rt);
+    return nowAbs >= stops[0].t - START_EARLY && nowAbs < stops[stops.length - 1].t;
+  }
+  // where the timetable puts the train now (moved by live delays): like project()'s answer
+  function timePos(stops, nowAbs) {
+    let along = 0, seg = 0, f = 0, len = 0;
+    const lens = [];
+    for (let i = 0; i < stops.length - 1; i++) lens.push(stops[i].at && stops[i + 1].at ? dist(stops[i].at, stops[i + 1].at) : 0);
+    const total = lens.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < stops.length - 1; i++) {
+      const a = stops[i].t, b = stops[i + 1].t;
+      if (nowAbs < b || i === stops.length - 2) { seg = i; f = b > a ? Math.max(0, Math.min(1, (nowAbs - a) / (b - a))) : 1; len = lens[i]; along += f * len; break; }
+      along += lens[i];
+    }
+    return { d: 0, seg, f, len, along, total, byTime: true };
+  }
+
   // What the ride card shows
   function view(state, j, rt, nowAbs) {
-    if (!state || !j || state.key !== keyOf(j) || !state.pos || (state.status !== 'riding' && state.status !== 'arrived')) return null;
-    const stops = stopsOf(j, rt), pos = state.pos, end = stops[stops.length - 1], last = stops.length - 1;
+    if (!state || !j || state.key !== keyOf(j) || (state.status !== 'riding' && state.status !== 'arrived')) return null;
+    const stops = stopsOf(j, rt), end = stops[stops.length - 1], last = stops.length - 1;
+    // the position when it's recent and on the route, else where the timetable puts the train
+    const byTime = !state.pos || !state.gpsAt || nowAbs - state.gpsAt > GPS_STALE;
+    const pos = byTime ? timePos(stops, nowAbs) : state.pos;
     // standing at a station: slow, and close to one end of the current stretch
     const p = state.last && state.last.p;
     let here = -1;
-    if (p && (state.speed || 0) < 2) {
+    if (!byTime && p && (state.speed || 0) < 2) {
       const a = stops[pos.seg], b = stops[pos.seg + 1];
       if (b && b.at && dist(p, b.at) < AT_STOP) here = pos.seg + 1;
       else if (a && a.at && dist(p, a.at) < AT_STOP) here = pos.seg;
@@ -142,10 +179,11 @@ window.RIDE = (() => {
       change: !changing && next.legEnd && !next.final,     // ...to change trains there
       changeTo: changing ? leg : (next.legEnd && !next.final ? j.legs[next.leg + 1] : null),
       progress: pos.total ? Math.max(0, Math.min(1, pos.along / pos.total)) : 0,
+      byTime,                                              // followed by the timetable, not by position
       dest: end.id, arriveAt: end.t, arriveIn: Math.max(0, Math.round(end.t - nowAbs)),
       stops: stops.map(s => ({ id: s.id, leg: s.leg, k: s.k })),
     };
   }
 
-  return { step, view, keyOf, stopsOf, project, coordsOf };
+  return { step, view, start, canStart, keyOf, stopsOf, project, coordsOf };
 })();

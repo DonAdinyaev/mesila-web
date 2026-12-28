@@ -407,3 +407,29 @@ test('ride mode: a wrong guess can be ended, and standing still never starts a r
   assert.deepEqual(app.errors, []);
   await app.close();
 });
+
+test('ride mode: "Start ride" by hand, followed by the timetable when there is no position', async () => {
+  const a0 = await openApp(browser, server.url); const day = await a0.page.evaluate(() => window.TIMETABLE.start); await a0.close();
+  const base = new Date(`${day}T00:00:00Z`).getTime() + 3 * 864e5;
+  const israel = (min) => new Date(base + (min - 120) * 60e3);      // Israel wall-clock minute of that day (winter: UTC+2)
+  // well before the train: no button
+  let app = await openApp(browser, server.url, { time: israel(8 * 60) });
+  await app.choose('from', 'Netan', 'netanya'); await app.choose('to', 'Savid', 'savidor');
+  const dep = await app.page.evaluate(() => { const lines = new Set(window.MESILA.LINES.map(l => l.id)), n = window.SCHEDULE.israelNow();
+    const alt = window.SCHEDULE.alternatives('netanya', 'savidor', lines, n), j = alt.list[alt.index]; return { min: j.depart, arr: j.arrive }; });
+  if (dep.min - 8 * 60 > 10) assert.equal(await app.page.locator('[data-ride-start]').count(), 0, 'no button long before departure');
+  await app.close();
+  // 5 minutes before departure, location off: the button; a tap starts the ride card, by timetable
+  app = await openApp(browser, server.url, { time: israel(dep.min - 5) });
+  const { page } = app;
+  await app.choose('from', 'Netan', 'netanya'); await app.choose('to', 'Savid', 'savidor');
+  assert.equal(await page.locator('[data-ride-start]').count(), 1, 'the Start ride button');
+  await page.locator('[data-ride-start]').click(); await app.wait(300);
+  assert.equal(await page.locator('[data-ride]').getAttribute('data-ride'), 'riding', 'riding at once');
+  assert.equal(await page.locator('[data-ride-bytime]').count(), 1, 'followed by the timetable');
+  // after the arrival time: arrived (the ride's clock ticks every 15 s)
+  await page.clock.setFixedTime(israel(dep.arr + 1));
+  await page.waitForSelector('[data-ride="arrived"]', { timeout: 20000 });
+  assert.deepEqual(app.errors, []);
+  await app.close();
+});
